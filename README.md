@@ -1,338 +1,345 @@
-# Отчёт по лабораторной работе  
-**Тема:** Простое клиент-серверное приложение на Python (HTTPServer + Jinja2 + MVC)
+# Отчёт по лабораторной работе №9  
+**Тема:** CRUD, SQLite, HTTPServer, Jinja2, MVC  
 
 ---
 
 ## 1. Цель работы
 
-Цель работы - разработать простое клиент-серверное веб-приложение на Python **без серверных фреймворков**, используя:
+Целью работы было:
 
-- `HTTPServer` и `BaseHTTPRequestHandler` для обработки HTTP-запросов и маршрутизации;
-- шаблонизатор **Jinja2** для формирования HTML-страниц;
-- собственные **модели** предметной области (Author, App, User, Currency, UserCurrency) с геттерами и сеттерами;
-- функцию `get_currencies` для получения актуальных курсов валют с внешнего API;
-- простую архитектуру в стиле **MVC**;
-- модуль `unittest` для тестирования моделей, контроллера и работы с API.
-
----
-
-## 2. Описание предметной области
-
-В приложении используются следующие модели:
-
-- **Author**
-  - `name` - имя автора;
-  - `group` - учебная группа.
-- **App**
-  - `name` - название приложения;
-  - `version` - версия;
-  - `author` - объект `Author`.
-- **User**
-  - `id` - уникальный идентификатор пользователя;
-  - `name` - имя пользователя.
-- **Currency**
-  - `id` - уникальный идентификатор;
-  - `num_code` - цифровой код валюты;
-  - `char_code` - символьный код (например, `USD`, `EUR`);
-  - `name` - название валюты;
-  - `value` - текущий курс;
-  - `nominal` - за сколько единиц валюты указан курс.
-- **UserCurrency**
-  - `id` - идентификатор записи;
-  - `user_id` - внешний ключ к `User`;
-  - `currency_id` - внешний ключ к `Currency`.
-
-Связь между пользователями и валютами реализована через `UserCurrency` как связь **«многие ко многим»**: один пользователь может быть подписан на несколько валют, и одна валюта может иметь несколько подписчиков.
+- реализовать CRUD-операции для сущностей бизнес-логики приложения (валюты, пользователи, подписки);
+- научиться работать с базой данных SQLite в памяти (`:memory:`) через модуль `sqlite3`;
+- понять роль первичных и внешних ключей в связях между таблицами (`user`, `currency`, `user_currency`);
+- выделить контроллеры работы с БД и контроллеры страниц в отдельные модули;
+- использовать архитектуру MVC (Models–Views–Controllers) и разделение ответственности;
+- получать и отображать пользователям список валют и подписок;
+- реализовать роутер на базе `HTTPServer`/`BaseHTTPRequestHandler`;
+- протестировать контроллеры с помощью `unittest.mock`.
 
 ---
 
+## 2. Модели, их свойства и связи
+
+В проекте используются следующие модели (классы предметной области):
+
+### 2.1. `Author`
+
+- `name: str` - имя автора;
+- `group: str` - учебная группа.
+
+Геттеры и сеттеры проверяют тип значения и длину строки.  
+Модель используется на главной странице и в разделе `/author`.
+
+### 2.2. `Currency`
+
+- `id: int` - идентификатор валюты (в БД - `INTEGER PRIMARY KEY AUTOINCREMENT`);
+- `num_code: str` - цифровой код валюты (например, `"840"`);
+- `char_code: str` - символьный код (например, `"USD"`);
+- `name: str` - название (`"Доллар США"`);
+- `value: float` - текущий курс;
+- `nominal: int` - номинал (за сколько единиц указан курс).
+
+Сеттеры проверяют корректность символьного кода (`len == 3`), неотрицательность курса и т.п.
+
+### 2.3. `User`
+
+- `id: int` - идентификатор пользователя;
+- `name: str` - имя пользователя.
+
+Используется для отображения списков пользователей и просмотра их подписок.
+
+### 2.4. `UserCurrency`
+
+- `id: int` - идентификатор записи;
+- `user_id: int` - внешний ключ на `user.id`;
+- `currency_id: int` - внешний ключ на `currency.id`.
+
+Реализует связь «многие ко многим» между пользователями и валютами (подписки).
+
+### 2.5. Связи в БД
+
+```sql
+CREATE TABLE user (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL
+);
+
+CREATE TABLE currency (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    num_code TEXT NOT NULL,
+    char_code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    value FLOAT,
+    nominal INTEGER
+);
+
+CREATE TABLE user_currency (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    currency_id INTEGER NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES user(id),
+    FOREIGN KEY(currency_id) REFERENCES currency(id)
+);
+```
+- `PRIMARY KEY` гарантирует уникальность строки и удобную адресацию;
+
+- `FOREIGN KEY` обеспечивает целостность связей: `user_currency` не может ссылаться на несуществующего `user` или `currency`.
 ## 3. Структура проекта
-
 ```text
 myapp/
-├── __init__.py
-├── myapp.py                  # запуск сервера, маршрутизация (Controller)
-├── models/                   # модели предметной области (Model)
-│   ├── __init__.py
-│   ├── author.py             # класс Author
-│   ├── app.py                # класс App
-│   ├── user.py               # класс User
-│   ├── currency.py           # класс Currency
-│   └── user_currency.py      # класс UserCurrency (связка User–Currency)
+├── myapp.py                   # главный файл: HTTPServer, маршруты, инициализация
+├── models/
+│   ├── __init__.py            # экспорт моделей
+│   ├── app.py                 # класс App
+│   ├── author.py              # класс Author
+│   ├── currency.py            # класс Currency
+│   ├── user.py                # класс User
+│   └── user_currency.py       # класс UserCurrency
+├── controllers/
+│   ├── __init__.py            # пометка пакета controllers
+│   ├── databasecontroller.py  # класс CurrencyRatesCRUD: работа с SQLite (:memory:)
+│   ├── currencycontroller.py  # CurrencyController: бизнес-логика валют
+│   ├── usercontroller.py      # UserController: пользователи и подписки
+│   └── pages.py               # PagesController: рендеринг шаблонов через Jinja2
+├── templates/
+│   ├── index.html             # главная страница
+│   ├── currencies.html        # список валют + обновление + добавление + удаление
+│   ├── users.html             # список пользователей + добавление + удаление
+│   └── user.html              # страница одного пользователя и его подписок
 ├── utils/
-│   └── currencies_api.py     # функция get_currencies (работа с API ЦБ РФ)
-└── templates/                # HTML-шаблоны (View)
-    ├── index.html            # главная страница (/)
-    ├── users.html            # список пользователей (/users)
-    ├── user.html             # страница одного пользователя (/user?id=...)
-    └── currencies.html       # список валют и курсов (/currencies)
+│   └── currencies_api.py      # функция get_currencies
+└── tests/
+    ├── test_currency_controller.py  # тесты CurrencyController с unittest.mock
+    └── test_user_controller.py      # тесты UserController с unittest.mock
 ```
+**Роли**:
 
-## 4. Описание реализации
-### 4.1. Модели и геттеры/сеттеры
+- **Models** — только данные + проверки (никакой БД, HTTP или шаблонов).
 
-Все модели находятся в пакете `models`. Для каждого поля реализованы:
+- **Controllers**:
 
-  - приватный атрибут (например, `self.__name`);
+  - `databasecontroller.py` — чистая работа с SQLite;
 
-  - геттер через `@property`;
+  - `currencycontroller.py`, `usercontroller.py` — бизнес-логика;
 
-  - сеттер через `@<name>.setter` с проверкой типов и корректности значений.
+  - `pages.py` — рендеринг HTML.
 
-Пример (фрагмент класса `Currency`):
+- **Views** — HTML-шаблоны Jinja2.
+
+- **myapp.py** — точка входа: HTTPServer, роутер, создание контроллеров, маршрутизация.
+
+## 4. Реализация CRUD с примерами SQL-запросов
+### 4.1. CurrencyRatesCRUD (SQLite in-memory)
+
+Подключение:
 ```python
-class Currency:
-    def __init__(self, id, num_code, char_code, name, value, nominal=1):
-        self.id = id
-        self.num_code = num_code
-        self.char_code = char_code
-        self.name = name
-        self.value = value
-        self.nominal = nominal
-
-    @property
-    def value(self) -> float:
-        return self.__value
-
-    @value.setter
-    def value(self, value: float):
-        if isinstance(value, (int, float)) and value >= 0:
-            self.__value = float(value)
-        else:
-            raise ValueError("Курс валюты должен быть неотрицательным числом")
+self.__con = sqlite3.connect(":memory:")
+self.__con.row_factory = sqlite3.Row
+self.__con.execute("PRAGMA foreign_keys = ON")
+self.__cursor = self.__con.cursor()
 ```
 
-### 4.2. Маршрутизация и обработка запросов (Controller)
-
-Для обработки HTTP-запросов используется стандартная библиотека:
-
-- `HTTPServer` - запуск сервера;
-
-- `BaseHTTPRequestHandler` - обработчик запросов;
-
-- `urllib.parse` - разбор URL и query-параметров.
-
-Основные маршруты:
-
-- `/` - главная страница с информацией о приложении и авторе;
-
-- `/users` - список пользователей;
-
-- `/user?id=...` - страница конкретного пользователя и его подписок;
-
-- `/currencies `- список валют и их текущих курсов;
-
-- `/author` - страница с информацией об авторе.
-
-Фрагмент обработчика:
+**CREATE** (currency)
 ```python
-class MyRequestHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        parsed = urlparse(self.path)
-        path = parsed.path
-        params = parse_qs(parsed.query)
-
-        if path == "/":
-            html = template_index.render(app=app_info, navigation=nav)
-            self._send_html(html)
-
-        elif path == "/users":
-            html = template_users.render(app=app_info, users=USERS)
-            self._send_html(html)
-
-        elif path == "/user":
-            # обработка /user?id=...
-            ...
-
-        elif path == "/currencies":
-            update_currency_rates()
-            html = template_currencies.render(app=app_info, currencies=CURRENCIES)
-            self._send_html(html)
-
-        else:
-            self._send_html("<h1>404 Not Found</h1>", status=404)
+def create_currencies(self, data: Iterable[Dict[str, Any]]) -> None:
+    sql = """
+        INSERT INTO currency(num_code, char_code, name, value, nominal)
+        VALUES(:num_code, :char_code, :name, :value, :nominal)
+    """
+    self.__cursor.executemany(sql, list(data))
+    self.__con.commit()
 ```
-### 4.3. Использование Jinja2 и Environment
 
-Шаблонизатор Jinja2 инициализируется один раз при старте приложения:
+**READ** (currency)
 ```python
-from jinja2 import Environment, PackageLoader, select_autoescape
+def read_all_currencies(self) -> List[Dict[str, Any]]:
+    sql = "SELECT * FROM currency ORDER BY id"
+    cur = self.__cursor.execute(sql)
+    return [dict(row) for row in cur.fetchall()]
 
-env = Environment(
-    loader=PackageLoader("myapp"),   # "myapp" - имя пакета с шаблонами
-    autoescape=select_autoescape()
-)
-
-template_index = env.get_template("index.html")
-template_users = env.get_template("users.html")
-template_user = env.get_template("user.html")
-template_currencies = env.get_template("currencies.html")
+def read_currency_by_char_code(self, char_code: str) -> List[Dict[str, Any]]:
+    sql = "SELECT * FROM currency WHERE char_code = ?"
+    cur = self.__cursor.execute(sql, (char_code.upper(),))
+    return [dict(row) for row in cur.fetchall()]
 ```
 
-Это позволяет:
-
-- кэшировать шаблоны и не загружать их каждый раз при запросе;
-
-- рендерить один и тот же шаблон с разными данными.
-
-Пример рендера главной страницы:
+**UPDATE** (currency)
 ```python
-html_content = template_index.render(
-    app=app_info,
-    navigation=[
-        {"caption": "Главная", "href": "/"},
-        {"caption": "Пользователи", "href": "/users"},
-        {"caption": "Валюты", "href": "/currencies"},
-    ],
-)
+def update_currency_value(self, char_code: str, value: float) -> None:
+    sql = "UPDATE currency SET value = ? WHERE char_code = ?"
+    self.__cursor.execute(sql, (value, char_code.upper()))
+    self.__con.commit()
 ```
-### 4.4. Интеграция `get_currencies` и обновление курсов
 
-Функция `get_currencies` реализована в `utils/currencies_api.py` и использует API ЦБ РФ (`https://www.cbr-xml-daily.ru/daily_json.js`).
-
-Контроллер вызывает её при запросе `/currencies`:
+**DELETE** (currency)
 ```python
-from utils.currencies_api import get_currencies
-from models.currency import Currency
-
-def update_currency_rates() -> None:
-    codes = [c.char_code for c in CURRENCIES]
-    data = get_currencies(codes)
-    for c in CURRENCIES:
-        if c.char_code in data:
-            c.value = data[c.char_code]
+def delete_currency_by_id(self, currency_id: int) -> None:
+    sql = "DELETE FROM currency WHERE id = ?"
+    self.__cursor.execute(sql, (currency_id,))
+    self.__con.commit()
 ```
 
+### 4.2. CRUD для пользователей и подписок
 
-
-То есть:
-
-**1.** Собираются символьные коды валют (USD, EUR, GBP и т.д.);
-
-**2.** Вызывается `get_currencies(codes)`;
-
-**3.** Полученные значения записываются в объекты `Currency`.
-
-## 5. Примеры работы приложения
-### 5.1. Главная страница `/`
-![index.jpg](img%2Findex.jpg)
-
-### 5.2. Валюты 
-![currencies.jpg](img%2Fcurrencies.jpg)
-
-### 5.3. Подписки пользователя 
-![user_id.jpg](img%2Fuser_id.jpg)
-
-## 7. Тестирование
-### 7.1. Тесты моделей
-
-Проверяется:
-
-- корректность геттеров/сеттеров;
-
-- выброс `ValueError` при некорректных значениях.
-
-Фрагмент:
+Создание пользователей:
 ```python
-class TestUserModel(unittest.TestCase):
-    def test_user_ok(self):
-        u = User(1, "Алиса")
-        self.assertEqual(u.id, 1)
-        self.assertEqual(u.name, "Алиса")
-
-    def test_user_invalid_id(self):
-        with self.assertRaises(ValueError):
-            User(0, "Алиса")
+def create_users(self, data: Iterable[Dict[str, Any]]) -> None:
+    sql = "INSERT INTO user(name) VALUES(:name)"
+    self.__cursor.executemany(sql, list(data))
+    self.__con.commit()
 ```
 
-### 7.2. Тесты функции `get_currencies`
-
-Для тестов используется `unittest.mock` - `requests.get` подменяется фейковым объектом, чтобы не ходить в реальный интернет.
-
-Фрагмент:
+Чтение пользователей:
 ```python
-@patch("myapp.utils.currencies_api.requests.get")
-def test_get_currencies_ok(self, mock_get):
-    mock_resp = MagicMock()
-    mock_resp.raise_for_status.return_value = None
-    mock_resp.json.return_value = {
-        "Valute": {"USD": {"Value": 90.5}}
-    }
-    mock_get.return_value = mock_resp
-
-    result = get_currencies(["USD"])
-    self.assertEqual(result["USD"], 90.5)
+def read_all_users(self) -> List[Dict[str, Any]]:
+    sql = "SELECT * FROM user ORDER BY id"
+    cur = self.__cursor.execute(sql)
+    return [dict(row) for row in cur.fetchall()]
 ```
 
 
-Проверяются также случаи:
-
-- ошибка сети → `ConnectionError`;
-
-- некорректный JSON → `ValueError`;
-
-- отсутствие ключа `Valute` → `KeyError`;
-
-- отсутствие нужной валюты → `KeyError`;
-
-- неверный тип значения курса → `TypeError`.
-
-### 7.3. Тесты контроллера (маршруты)
-
-Поднимается тестовый HTTP-сервер в отдельном потоке и выполняются запросы:
+Удаление пользователя (с удалением подписок):
 ```python
-resp = requests.get(base_url + "/")
-self.assertEqual(resp.status_code, 200)
-self.assertIn("CurrenciesListApp", resp.text)
-
-resp = requests.get(base_url + "/users")
-self.assertEqual(resp.status_code, 200)
-
-resp = requests.get(base_url + "/currencies")
-self.assertEqual(resp.status_code, 200)
-
-resp = requests.get(base_url + "/user?id=1")
-self.assertEqual(resp.status_code, 200)
+def delete_user(self, user_id: int) -> None:
+    self.__cursor.execute("DELETE FROM user_currency WHERE user_id = ?", (user_id,))
+    self.__cursor.execute("DELETE FROM user WHERE id = ?", (user_id,))
+    self.__con.commit()
 ```
 
-Проверяется также поведение при отсутствии `id` или неверном значении.
-
-### 7.4. Тесты шаблонов
-
-Через Jinja2 Environment рендерятся шаблоны и проверяется содержимое HTML:
+Подписки (user_currency):
 ```python
-env = Environment(
-    loader=PackageLoader("myapp"),
-    autoescape=select_autoescape()
-)
+def add_subscription(self, user_id: int, currency_id: int) -> None:
+    sql = "INSERT INTO user_currency(user_id, currency_id) VALUES(?, ?)"
+    self.__cursor.execute(sql, (user_id, currency_id))
+    self.__con.commit()
 
-template = env.get_template("users.html")
-html = template.render(app=app, users=[User(1, "Алиса")])
-
-self.assertIn("Пользователи", html)
-self.assertIn("Алиса", html)
-self.assertIn("/user?id=1", html)
+def delete_subscription(self, user_id: int, currency_id: int) -> None:
+    sql = "DELETE FROM user_currency WHERE user_id = ? AND currency_id = ?"
+    self.__cursor.execute(sql, (user_id, currency_id))
+    self.__con.commit()
 ```
-Скриншот
-![test.jpg](img%2Ftest.jpg)
 
-### 8. Выводы
+## 5. Скриншоты работы приложения
+### 5.1. Главная страница `/` — имя приложения, автор, группа, список валют.
+![main.PNG](img%2Fmain.PNG)
+
+### 5.2. Страница `/currencies` — таблица валют + форма обновления курса и форма добавления новой
+![currencies.PNG](img%2Fcurrencies.PNG)
+
+Добавление:
+![curr_add.PNG](img%2Fcurr_add.PNG)
+
+Обновление:
+![curr_upd.PNG](img%2Fcurr_upd.PNG)
+
+### 5.3. Страница `/users` — список пользователей + форма добавления нового пользователя.
+![users.PNG](img%2Fusers.PNG)
+
+### 5.4 Страница `/user?id=...` — информация о конкретном пользователе, его подписки и список всех валют с кнопками «Подписаться/Отписаться».
+![user_id.PNG](img%2Fuser_id.PNG)
+
+## 6. Примеры тестов с unittest.mock и результаты
+### 6.1. Тесты `CurrencyController` (с мок-объектом БД)
+
+```python
+import unittest
+from unittest.mock import MagicMock
+from controllers.currencycontroller import CurrencyController
+
+
+class TestCurrencyController(unittest.TestCase):
+
+    def setUp(self):
+        self.mock_db = MagicMock()
+        self.controller = CurrencyController(self.mock_db)
+
+    def test_list_currencies_calls_db_and_returns_data(self):
+        self.mock_db.read_all_currencies.return_value = [
+            {"id": 1, "char_code": "USD", "value": 90.0},
+            {"id": 2, "char_code": "EUR", "value": 91.0},
+        ]
+
+        result = self.controller.list_currencies()
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]["char_code"], "USD")
+        self.mock_db.read_all_currencies.assert_called_once()
+
+    def test_update_currency_delegates_to_db(self):
+        self.controller.update_currency("usd", 100.5)
+        self.mock_db.update_currency_value.assert_called_once_with("usd", 100.5)
+
+    def test_create_currency_uses_create_currencies(self):
+        self.controller.create_currency(
+            num_code="036",
+            char_code="AUD",
+            name="Австралийский доллар",
+            value=52.85,
+            nominal=1,
+        )
+        self.mock_db.create_currencies.assert_called_once()
+```
+
+### 6.2. Тесты `UserController` (с мок-объектом БД)
+```python
+import unittest
+from unittest.mock import MagicMock
+from controllers.usercontroller import UserController
+
+
+class TestUserController(unittest.TestCase):
+
+    def setUp(self):
+        self.mock_db = MagicMock()
+        self.controller = UserController(self.mock_db)
+
+    def test_list_users_calls_db_and_returns_result(self):
+        self.mock_db.read_all_users.return_value = [
+            {"id": 1, "name": "Алиса"},
+            {"id": 2, "name": "Боб"},
+        ]
+
+        result = self.controller.list_users()
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]["name"], "Алиса")
+        self.mock_db.read_all_users.assert_called_once()
+
+    def test_add_subscription_calls_db(self):
+        self.controller.add_subscription(user_id=1, currency_id=2)
+        self.mock_db.add_subscription.assert_called_once_with(1, 2)
+```
+### 6.3. Вывод тестов
+![test.PNG](img%2Ftest.PNG)
+
+### 7. Выводы
 
 В ходе работы я:
 
-- реализовал **клиент-серверное приложение** на чистом `HTTPServer` без использования фреймворков;
+- реализовал полноценный CRUD для сущностей currency, user и user_currency на базе SQLite в памяти (:memory:);
 
-- построил простую архитектуру **MVC**:
-  - модели отвечают за данные и валидацию;
+- на практике увидел, как первичные ключи обеспечивают уникальность записей, а внешние ключи — целостность связей между пользователями и их подписками на валюты;
 
-  - контроллер - за маршрутизацию и обработку запросов;
+- разделил код согласно архитектуре MVC:
 
-  - шаблоны Jinja2 - за отображение;
+  - модели хранят только данные и валидацию;
 
-- интегрировал внешнее API курсов валют через функцию `get_currencies`, научился обрабатывать сетевые ошибки и ошибки формата данных;
+  - контроллеры отвечают либо за доступ к БД (databasecontroller), либо за бизнес-логику (currencycontroller, usercontroller), либо за рендеринг (pages);
 
-- освоил инициализацию и использование Jinja2 через `Environment` и `PackageLoader`;
+  - представления реализованы через шаблоны Jinja2;
 
-- написал набор тестов для моделей, функции `get_currencies`, контроллера и шаблонов, что помогло поймать ошибки на ранних этапах.
+- научился работать с HTTPServer / BaseHTTPRequestHandler: реализовал простой роутер на чистом Python без фреймворков, обработал маршруты /, /users, /user, /currencies, /author и вспомогательные для CRUD;
 
-В итоге я лучше понял, как работают низкоуровневые HTTP-механизмы в Python, как использовать шаблонизатор Jinja2 и как интегрировать внешние API в собственное веб-приложение.
+- настроил обновление и добавление валют прямо с веб-страницы /currencies без перехода на отдельные «страницы успеха»;
+
+- использовал unittest и unittest.mock для тестирования контроллеров, отделив логику от конкретной реализации БД.
+
+В итоге получилось небольшое веб-приложение, демонстрирующее:
+
+- работу с HTTP и маршрутизацией,
+
+- шаблонизацию Jinja2,
+
+- CRUD-операции в SQLite,
+
+- и применение архитектуры MVC в учебном проекте.
